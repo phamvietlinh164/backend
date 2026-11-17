@@ -11,6 +11,7 @@
 --  * Indexes support the three hot paths: children lookup (parent_asset_id),
 --    search by type, and case-insensitive partial search by id/name (trigram).
 
+-- +goose Up
 CREATE TYPE asset_type AS ENUM (
     'SUBSTATION',
     'TRANSFORMER',
@@ -56,3 +57,8 @@ CREATE INDEX idx_assets_type ON assets (asset_type);
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE INDEX idx_assets_name_trgm ON assets USING gin (asset_name gin_trgm_ops);
 CREATE INDEX idx_assets_id_trgm ON assets USING gin (asset_id gin_trgm_ops);
+
+-- +goose Down
+DROP TABLE IF EXISTS assets;
+DROP TYPE IF EXISTS operational_status;
+DROP TYPE IF EXISTS asset_type;

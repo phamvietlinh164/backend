@@ -16,3 +16,7 @@
 
 # Local-only Claude settings (project skills under .claude/skills ARE tracked)
 .claude/settings.local.json
+
+# Local MCP config: machine-specific node path + local DB DSN (not portable)
+.mcp.json
+dbhub.toml
