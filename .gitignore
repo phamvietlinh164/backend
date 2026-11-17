@@ -1,0 +1,18 @@
+# Go build artifacts
+/server
+*.test
+*.out
+
+# GitNexus local index (also self-ignored via .gitnexus/.gitignore)
+.gitnexus/
+
+# Env / editor / OS
+.env
+.env.local
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local-only Claude settings (project skills under .claude/skills ARE tracked)
+.claude/settings.local.json
