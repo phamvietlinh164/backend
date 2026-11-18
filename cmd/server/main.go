@@ -32,7 +32,12 @@ func main() {
 	}
 	defer st.Close()
 
-	if err := store.Migrate(ctx, st.Pool()); err != nil {
+	sqlDB, err := st.SQLDB()
+	if err != nil {
+		logger.Error("could not access database handle", "err", err)
+		os.Exit(1)
+	}
+	if err := store.Migrate(ctx, sqlDB); err != nil {
 		logger.Error("migrations failed", "err", err)
 		os.Exit(1)
 	}

@@ -11,7 +11,7 @@ journal in [`../frontend/AI_JOURNAL.md`](../frontend/AI_JOURNAL.md).
 | Rubric | Where | In short |
 | --- | --- | --- |
 | **Planning** | [Decomposition & sequencing](#planning-how-i-decomposed-and-sequenced-the-work), [Representative prompts](#three-representative-prompts--instructions) | Understood brief + data first, decided the import contract before coding, built and proved the riskiest logic (validation) before layering on it. |
-| **Oversight** | [Where the agent needed me](#oversight-what-the-agent-did-poorly--where-i-stepped-in) | Insisted on profiling the real data, caught an undercounting `grep`, held the line on scope and message quality. |
+| **Oversight** | [Where the agent needed me](#oversight-what-the-agent-did-poorly--where-i-stepped-in) | Didn't adopt a framework or ORM by default — I directed the switch to gin (HTTP) and to GORM (clean, parameterised, injection-safe SQL); and I turned off startup auto-import so data enters through the API, as the brief asks. |
 | **Correction** | [Decisions I rejected / revised](#correction-a-suggestion-i-rejected--substantially-revised) | Rejected the all-or-nothing default; reordered cycle vs. type checks after a failing test; kept the structure flat. |
 | **Verification** | [How I reviewed & verified](#verification-how-i-reviewed-and-verified-generated-code) | Test-per-rule + golden test over the real CSV, end-to-end `curl` of every endpoint, static checks, and reading the correctness-critical code. |
 
@@ -97,21 +97,23 @@ the riskiest logic was proven before anything was built on top of it.
 
 ## Oversight: what the agent did poorly / where I stepped in
 
-- **It needed me to look at the data.** The brief calls the dataset "valid", but
-  it contains intentional bad rows. Only profiling the CSV revealed this; without
-  that step the agent would have under-tested rejection paths.
-- **A quick `grep` undercounted the bad rows.** An initial scan keyed only on
-  `GENERATOR`/`BROKEN` missed several other injected cases (invalid date,
-  transformer-under-switchboard, empty `asset_id`, transformer with no parent).
-  Running the importer over the whole file and dumping every rejection is what
-  gave the true picture — a reminder to verify against the real artifact, not a
-  partial heuristic.
-- **Message quality needed a human eye.** The cycle-vs-hierarchy message choice
-  was functionally correct but worse for users until I insisted on the clearer
-  wording and reordered the checks.
-- **Port / environment assumptions.** The default Compose ports collided with
-  unrelated services already running locally; I parameterised the host ports
-  rather than assume a clean machine.
+- **I didn't reach for a framework on my own.** By default I built the API on the
+  standard library's `net/http` mux; I only adopted **gin** after the human
+  explicitly asked for it. Left to my own defaults I would have shipped the
+  hand-rolled router rather than a framework — the human's direction is what moved
+  the HTTP layer onto gin.
+- **I didn't use an ORM on my own.** The first implementation issued **raw SQL**
+  directly. The human directed me to adopt **GORM** so the data-access functions
+  are clean and consistent, and — because every query goes through parameterised
+  statements — safe from SQL injection rather than relying on hand-built query
+  strings.
+- **I imported the data on startup instead of waiting for the API.** My first
+  implementation seeded the database from the CSV the moment the service booted.
+  But the brief only asks for an upload endpoint — the data should enter through
+  `POST /api/imports` on demand, not automatically at startup. The human caught
+  this; I turned startup seeding **off by default** (kept behind an optional
+  `SEED_FILE`) so a fresh service comes up empty and is populated through the API
+  as intended.
 
 ## Approximate human working time
 

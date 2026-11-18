@@ -11,12 +11,16 @@ frontend lives in a **separate repository** (`../frontend`).
 - `internal/importer` — pure CSV parse + validation pipeline (field rules,
   uniqueness, parent resolution, cascade rejection, cycle detection). No DB/HTTP
   imports. Must stay exhaustively unit-testable.
-- `internal/store` — all SQL via `pgx`. Recursive CTEs for ancestors/subtree
-  counts; `DEFERRABLE` self-FK for order-independent inserts.
-- `internal/api` — thin HTTP layer (stdlib `net/http` mux, Go 1.22+): decode,
-  validate input, map errors to status codes, serialize. No third-party router.
+- `internal/store` — persistence via **GORM** (`gorm.io/gorm` +
+  `gorm.io/driver/postgres`). An `assetModel` maps the table; `domain.Asset` stays
+  persistence-free. Recursive CTEs for ancestors/subtree counts are raw SQL
+  (`db.Raw`); `DEFERRABLE` self-FK for order-independent inserts.
+- `internal/api` — thin HTTP layer on **gin**: decode, validate input, map errors
+  to status codes, serialize. `NewServer(...).Handler()` still returns an
+  `http.Handler`, so routes and JSON shapes stay framework-agnostic to callers.
 - `cmd/server` — config, migrate, optional seed, serve (graceful shutdown).
-- `migrations/` — embedded SQL, applied on startup via a `schema_migrations` ledger.
+- `migrations/` — embedded SQL, applied on startup via **goose**
+  (`goose_db_version` ledger; files carry `-- +goose Up/Down`).
 
 ## Commands
 
@@ -40,7 +44,8 @@ frontend is run separately with `npm run dev` (see `../frontend`).
 - Accepted rows for one upload are committed **atomically**; a persistence failure
   commits nothing.
 - Integration tests must stay **skippable** without a database (`TEST_DATABASE_URL`).
-- Backend dependency set: **`pgx` only**. Justify any new module.
+- Backend stack: **gin** (HTTP), **GORM** over PostgreSQL (pgx driver), **goose**
+  (migrations). Keep dependencies minimal and justify any new module.
 
 ## Definition of done
 

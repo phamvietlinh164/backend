@@ -21,15 +21,22 @@ what I would implement next. The frontend has its own list in
   id→type map into memory. This is correct and fast for the assignment's scale
   (hundreds–thousands of rows) but is not streaming bulk ingestion. For very
   large files I'd switch to batched/streamed validation and `COPY`.
+- **The uploaded file is not retained.** The CSV is validated in memory (capped at
+  32 MiB via `MaxBytesReader`) and discarded once the response is returned; only the
+  accepted *records* are persisted (to the `assets` table), as the assignment asks
+  ("store accepted records"). There is no copy on disk, no `uploads/` directory and
+  no object storage. Keeping raw uploads for audit or re-import would be a small
+  follow-up (a disk path, a `BYTEA` column, or S3) — deliberately out for now.
 - **No pagination.** `GET /children`, `/search` (capped at 50) and `roots`
   return full result sets. A substation with thousands of panels would want
   server-side pagination.
 - **Partial import is per-upload.** A row rejected because its parent was missing
   is not retroactively re-linked by a later upload that adds the parent; the
   operator re-uploads the corrected rows. Chosen for predictability.
-- **Single migration, forward-only.** Migrations are embedded and applied in
-  order with a `schema_migrations` ledger, but there are no down-migrations (not
-  needed for this scope).
+- **Single migration, forward-only.** Migrations are embedded and applied in order
+  by **goose** (`goose_db_version` ledger). Each file defines a `-- +goose Down`
+  step, but the app only runs `Up` on startup, so rollback is not exercised in this
+  scope.
 - **CORS is permissive (`*`) on the API.** Convenient for local development and
   harmless here (no auth, no cookies). A deployment would restrict the origin.
 - **Date parsing assumes day/month/year.** The sample uses `D/M/YY`
@@ -50,7 +57,9 @@ what I would implement next. The frontend has its own list in
 
 - The backend retries the DB connection for ~30s on startup so it can come up
   alongside Postgres under Compose; beyond that it exits non-zero.
-- Seeding runs only when the table is empty, so `docker compose up` is
+- Startup seeding is **off by default**: a fresh `docker compose up` starts with an
+  empty database and is populated via upload (`POST /api/imports`). When enabled
+  (`SEED_FILE`), the seed runs only while the table is empty, so restarts stay
   idempotent. `docker compose down -v` resets everything.
 
 ## What I'd implement next (and why)

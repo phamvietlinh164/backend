@@ -1,16 +1,21 @@
-// Package store is the PostgreSQL persistence layer. It owns a pgx connection
-// pool and exposes the queries the API needs: import, counts, root/children/
-// ancestor traversal (recursive CTEs), subtree aggregation and search.
+// Package store is the PostgreSQL persistence layer. It uses GORM over a
+// pgx-backed database/sql driver and exposes the queries the API needs: import,
+// counts, root/children/ancestor traversal, subtree aggregation and search. The
+// recursive-hierarchy queries (ancestors, subtree counts) are expressed as raw
+// SQL because recursive CTEs are not representable in GORM's query builder.
 package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
 
 	"gridassets/internal/domain"
 )
@@ -18,36 +23,85 @@ import (
 // ErrNotFound is returned when a requested asset does not exist.
 var ErrNotFound = errors.New("asset not found")
 
-// Store wraps a pgx connection pool.
+// Store wraps a GORM database handle.
 type Store struct {
-	pool *pgxpool.Pool
+	db *gorm.DB
 }
 
-// New creates a Store and verifies connectivity.
-func New(ctx context.Context, dsn string) (*Store, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("parsing dsn: %w", err)
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("creating pool: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("pinging database: %w", err)
-	}
-	return &Store{pool: pool}, nil
+// assetModel is the GORM persistence model for the assets table. It is kept
+// separate from domain.Asset so the domain package stays free of persistence
+// concerns. Enum columns (asset_type, operational_status) map to Go strings;
+// GORM writes them as text and PostgreSQL validates against the enum type.
+// created_at is intentionally omitted so the column's DEFAULT now() applies.
+type assetModel struct {
+	AssetID           string     `gorm:"column:asset_id;primaryKey"`
+	ParentAssetID     *string    `gorm:"column:parent_asset_id"`
+	AssetType         string     `gorm:"column:asset_type"`
+	AssetName         string     `gorm:"column:asset_name"`
+	OperationalStatus *string    `gorm:"column:operational_status"`
+	VoltageKV         *float64   `gorm:"column:voltage_kv"`
+	RatingKVA         *float64   `gorm:"column:rating_kva"`
+	Manufacturer      *string    `gorm:"column:manufacturer"`
+	Model             *string    `gorm:"column:model"`
+	SerialNumber      *string    `gorm:"column:serial_number"`
+	CommissionedDate  *time.Time `gorm:"column:commissioned_date"`
 }
 
-// Pool exposes the underlying pool (used by migrations and health checks).
-func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+// TableName pins the GORM table name.
+func (assetModel) TableName() string { return "assets" }
 
-// Close releases all pooled connections.
-func (s *Store) Close() { s.pool.Close() }
+func toModel(a domain.Asset) assetModel {
+	m := assetModel{
+		AssetID:          a.AssetID,
+		ParentAssetID:    a.ParentAssetID,
+		AssetType:        string(a.AssetType),
+		AssetName:        a.AssetName,
+		VoltageKV:        a.VoltageKV,
+		RatingKVA:        a.RatingKVA,
+		Manufacturer:     a.Manufacturer,
+		Model:            a.Model,
+		SerialNumber:     a.SerialNumber,
+		CommissionedDate: a.CommissionedDate,
+	}
+	if a.OperationalStatus != nil {
+		s := string(*a.OperationalStatus)
+		m.OperationalStatus = &s
+	}
+	return m
+}
 
-// selectCols is the canonical projection used by every asset read. Enum and
-// numeric columns are cast so they scan cleanly into Go string/float64 values.
+func (m assetModel) toDomain() domain.Asset {
+	a := domain.Asset{
+		AssetID:          m.AssetID,
+		ParentAssetID:    m.ParentAssetID,
+		AssetType:        domain.AssetType(m.AssetType),
+		AssetName:        m.AssetName,
+		VoltageKV:        m.VoltageKV,
+		RatingKVA:        m.RatingKVA,
+		Manufacturer:     m.Manufacturer,
+		Model:            m.Model,
+		SerialNumber:     m.SerialNumber,
+		CommissionedDate: m.CommissionedDate,
+	}
+	if m.OperationalStatus != nil {
+		st := domain.OperationalStatus(*m.OperationalStatus)
+		a.OperationalStatus = &st
+	}
+	return a
+}
+
+func toDomainSlice(ms []assetModel) []domain.Asset {
+	out := make([]domain.Asset, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, m.toDomain())
+	}
+	return out
+}
+
+// selectCols is the canonical projection used by every asset read. Enum columns
+// are cast to text and the NUMERIC columns to double precision so they scan
+// cleanly into Go string/float64 values; the cast preserves each column's name,
+// so GORM maps the result back onto assetModel.
 const selectCols = `
 	asset_id,
 	parent_asset_id,
@@ -61,53 +115,46 @@ const selectCols = `
 	serial_number,
 	commissioned_date`
 
-// scanner abstracts pgx.Row and pgx.Rows for the shared scan helper.
-type scanner interface {
-	Scan(dest ...any) error
+// New opens a GORM handle over the DSN and verifies connectivity. The GORM
+// logger is silenced because errors are surfaced to the API layer and logged
+// there; GORM's own logging would only duplicate them.
+func New(ctx context.Context, dsn string) (*Store, error) {
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("opening database: %w", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	if err := sqlDB.PingContext(ctx); err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("pinging database: %w", err)
+	}
+	return &Store{db: db}, nil
 }
 
-func scanAsset(sc scanner) (domain.Asset, error) {
-	var (
-		a         domain.Asset
-		typeStr   string
-		statusStr *string
-		dt        *time.Time
-	)
-	if err := sc.Scan(
-		&a.AssetID,
-		&a.ParentAssetID,
-		&typeStr,
-		&a.AssetName,
-		&statusStr,
-		&a.VoltageKV,
-		&a.RatingKVA,
-		&a.Manufacturer,
-		&a.Model,
-		&a.SerialNumber,
-		&dt,
-	); err != nil {
-		return domain.Asset{}, err
+// SQLDB returns the underlying *sql.DB, used by migrations and tests.
+func (s *Store) SQLDB() (*sql.DB, error) { return s.db.DB() }
+
+// Ping verifies database connectivity (used by the health endpoint).
+func (s *Store) Ping(ctx context.Context) error {
+	sqlDB, err := s.db.DB()
+	if err != nil {
+		return err
 	}
-	a.AssetType = domain.AssetType(typeStr)
-	if statusStr != nil {
-		st := domain.OperationalStatus(*statusStr)
-		a.OperationalStatus = &st
-	}
-	a.CommissionedDate = dt
-	return a, nil
+	return sqlDB.PingContext(ctx)
 }
 
-func collect(rows pgx.Rows) ([]domain.Asset, error) {
-	defer rows.Close()
-	out := []domain.Asset{}
-	for rows.Next() {
-		a, err := scanAsset(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, a)
+// Close releases the underlying connection pool.
+func (s *Store) Close() error {
+	sqlDB, err := s.db.DB()
+	if err != nil {
+		return err
 	}
-	return out, rows.Err()
+	return sqlDB.Close()
 }
 
 // ExistingTypes returns every stored asset id mapped to its type. The importer
@@ -115,27 +162,30 @@ func collect(rows pgx.Rows) ([]domain.Asset, error) {
 // ids that would collide. The dataset is small; bulk-scale ingestion is out of
 // scope per the assignment.
 func (s *Store) ExistingTypes(ctx context.Context) (map[string]domain.AssetType, error) {
-	rows, err := s.pool.Query(ctx, `SELECT asset_id, asset_type::text FROM assets`)
-	if err != nil {
+	var rows []struct {
+		AssetID   string
+		AssetType string
+	}
+	if err := s.db.WithContext(ctx).
+		Model(&assetModel{}).
+		Select("asset_id, asset_type::text AS asset_type").
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]domain.AssetType{}
-	for rows.Next() {
-		var id, t string
-		if err := rows.Scan(&id, &t); err != nil {
-			return nil, err
-		}
-		out[id] = domain.AssetType(t)
+	out := make(map[string]domain.AssetType, len(rows))
+	for _, r := range rows {
+		out[r.AssetID] = domain.AssetType(r.AssetType)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // CountAssets returns the number of stored assets.
 func (s *Store) CountAssets(ctx context.Context) (int, error) {
-	var n int
-	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM assets`).Scan(&n)
-	return n, err
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&assetModel{}).Count(&n).Error; err != nil {
+		return 0, err
+	}
+	return int(n), nil
 }
 
 // ImportAssets inserts the accepted assets inside a single transaction. The
@@ -147,121 +197,104 @@ func (s *Store) ImportAssets(ctx context.Context, assets []domain.Asset) error {
 	if len(assets) == 0 {
 		return nil
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit.
-
-	batch := &pgx.Batch{}
-	const q = `
-		INSERT INTO assets (
-			asset_id, parent_asset_id, asset_type, asset_name, operational_status,
-			voltage_kv, rating_kva, manufacturer, model, serial_number, commissioned_date
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+	models := make([]assetModel, 0, len(assets))
 	for _, a := range assets {
-		var status *string
-		if a.OperationalStatus != nil {
-			s := string(*a.OperationalStatus)
-			status = &s
-		}
-		batch.Queue(q,
-			a.AssetID, a.ParentAssetID, string(a.AssetType), a.AssetName, status,
-			a.VoltageKV, a.RatingKVA, a.Manufacturer, a.Model, a.SerialNumber, a.CommissionedDate,
-		)
+		models = append(models, toModel(a))
 	}
-
-	br := tx.SendBatch(ctx, batch)
-	for range assets {
-		if _, err := br.Exec(); err != nil {
-			_ = br.Close()
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.CreateInBatches(models, 1000).Error; err != nil {
 			return fmt.Errorf("inserting assets: %w", err)
 		}
-	}
-	if err := br.Close(); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+		return nil
+	})
 }
 
 // Roots returns all substations (the top of every tree).
 func (s *Store) Roots(ctx context.Context) ([]domain.Asset, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT`+selectCols+` FROM assets WHERE parent_asset_id IS NULL ORDER BY asset_name`)
-	if err != nil {
+	var models []assetModel
+	if err := s.db.WithContext(ctx).
+		Select(selectCols).
+		Where("parent_asset_id IS NULL").
+		Order("asset_name").
+		Find(&models).Error; err != nil {
 		return nil, err
 	}
-	return collect(rows)
+	return toDomainSlice(models), nil
 }
 
 // GetAsset returns a single asset or ErrNotFound.
 func (s *Store) GetAsset(ctx context.Context, id string) (*domain.Asset, error) {
-	row := s.pool.QueryRow(ctx, `SELECT`+selectCols+` FROM assets WHERE asset_id = $1`, id)
-	a, err := scanAsset(row)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var m assetModel
+	err := s.db.WithContext(ctx).
+		Select(selectCols).
+		Where("asset_id = ?", id).
+		First(&m).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	a := m.toDomain()
 	return &a, nil
 }
 
 // Children returns the immediate children of an asset, ordered by type then name.
 func (s *Store) Children(ctx context.Context, id string) ([]domain.Asset, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT`+selectCols+` FROM assets WHERE parent_asset_id = $1 ORDER BY asset_type, asset_name`, id)
-	if err != nil {
+	var models []assetModel
+	if err := s.db.WithContext(ctx).
+		Select(selectCols).
+		Where("parent_asset_id = ?", id).
+		Order("asset_type, asset_name").
+		Find(&models).Error; err != nil {
 		return nil, err
 	}
-	return collect(rows)
+	return toDomainSlice(models), nil
 }
 
 // Ancestors returns the chain from the root down to (but excluding) the asset
-// itself, root first. Used to expand the tree to reveal a selected node.
+// itself, root first. Used to expand the tree to reveal a selected node. The
+// recursive CTE is raw SQL (not expressible in GORM's query builder).
 func (s *Store) Ancestors(ctx context.Context, id string) ([]domain.Asset, error) {
 	const q = `
 		WITH RECURSIVE anc AS (
-			SELECT a.*, 0 AS depth FROM assets a WHERE a.asset_id = $1
+			SELECT a.*, 0 AS depth FROM assets a WHERE a.asset_id = ?
 			UNION ALL
 			SELECT p.*, anc.depth + 1
 			FROM assets p JOIN anc ON p.asset_id = anc.parent_asset_id
 		)
 		SELECT` + selectCols + `
-		FROM anc WHERE asset_id <> $1 ORDER BY depth DESC`
-	rows, err := s.pool.Query(ctx, q, id)
-	if err != nil {
+		FROM anc WHERE asset_id <> ? ORDER BY depth DESC`
+	var models []assetModel
+	if err := s.db.WithContext(ctx).Raw(q, id, id).Scan(&models).Error; err != nil {
 		return nil, err
 	}
-	return collect(rows)
+	return toDomainSlice(models), nil
 }
 
 // SubtreeCounts returns, for the given asset, the number of descendants of each
-// type beneath it (all levels).
+// type beneath it (all levels). The recursive CTE is raw SQL.
 func (s *Store) SubtreeCounts(ctx context.Context, id string) (map[domain.AssetType]int, error) {
 	const q = `
 		WITH RECURSIVE sub AS (
-			SELECT asset_id, asset_type FROM assets WHERE parent_asset_id = $1
+			SELECT asset_id, asset_type FROM assets WHERE parent_asset_id = ?
 			UNION ALL
 			SELECT a.asset_id, a.asset_type
 			FROM assets a JOIN sub ON a.parent_asset_id = sub.asset_id
 		)
-		SELECT asset_type::text, count(*) FROM sub GROUP BY asset_type`
-	rows, err := s.pool.Query(ctx, q, id)
-	if err != nil {
+		SELECT asset_type::text AS asset_type, count(*) AS count FROM sub GROUP BY asset_type`
+	var rows []struct {
+		AssetType string
+		Count     int
+	}
+	if err := s.db.WithContext(ctx).Raw(q, id).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[domain.AssetType]int{}
-	for rows.Next() {
-		var t string
-		var n int
-		if err := rows.Scan(&t, &n); err != nil {
-			return nil, err
-		}
-		out[domain.AssetType(t)] = n
+	for _, r := range rows {
+		out[domain.AssetType(r.AssetType)] = r.Count
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // Search finds assets by exact or partial match on id or name, optionally
@@ -270,16 +303,24 @@ func (s *Store) Search(ctx context.Context, q, typ string, limit int) ([]domain.
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	const query = `
-		SELECT` + selectCols + `
-		FROM assets
-		WHERE ($1 = '' OR asset_id ILIKE '%' || $1 || '%' OR asset_name ILIKE '%' || $1 || '%')
-		  AND ($2 = '' OR asset_type = $2::asset_type)
-		ORDER BY (lower(asset_id) = lower($1) OR lower(asset_name) = lower($1)) DESC, asset_name
-		LIMIT $3`
-	rows, err := s.pool.Query(ctx, query, q, typ, limit)
-	if err != nil {
+	tx := s.db.WithContext(ctx).Select(selectCols)
+	if q != "" {
+		like := "%" + q + "%"
+		tx = tx.Where("asset_id ILIKE ? OR asset_name ILIKE ?", like, like)
+	}
+	if typ != "" {
+		tx = tx.Where("asset_type = ?::asset_type", typ)
+	}
+	// Exact id/name matches rank first, then alphabetical by name.
+	tx = tx.Order(clause.Expr{
+		SQL:                "(lower(asset_id) = lower(?) OR lower(asset_name) = lower(?)) DESC",
+		Vars:               []any{q, q},
+		WithoutParentheses: true,
+	}).Order("asset_name").Limit(limit)
+
+	var models []assetModel
+	if err := tx.Find(&models).Error; err != nil {
 		return nil, err
 	}
-	return collect(rows)
+	return toDomainSlice(models), nil
 }

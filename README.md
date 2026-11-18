@@ -4,7 +4,7 @@ A Go HTTP API that ingests master grid-asset CSV files, validates them against t
 domain rules, stores accepted records in PostgreSQL, and serves the resulting
 substation → equipment hierarchy for search and traversal.
 
-- **Backend:** Go (standard-library HTTP, `pgx` for PostgreSQL)
+- **Backend:** Go — gin (HTTP), GORM over PostgreSQL (pgx driver), goose (migrations)
 - **Database:** PostgreSQL 16
 - **Frontend:** React + TypeScript in a **separate repository** (`../frontend`)
 
@@ -28,10 +28,20 @@ docker compose up --build        # db + backend; API on http://localhost:8080/ap
 cd frontend && npm run dev        # SPA on http://localhost:5173
 ```
 
-On first start the backend applies its migrations and **seeds itself** from the
-bundled `grid_assets.csv` (205 of the 222 sample rows are valid; the 17 crafted
-bad rows are rejected). The seed runs only when the database is empty, so restarts
-are idempotent. Override host ports if `8080`/`5432` are taken:
+On first start the backend applies its migrations and comes up with an **empty
+database**. Load the supplied data through the app: open the UI and **upload
+`grid_assets.csv`** (or `POST /api/imports`). The import validates before it
+persists — of the 222 sample rows in `testdata/grid_assets.csv`, 205 are valid and
+the 17 crafted bad rows are rejected with reasons. To import without the UI:
+
+```bash
+curl -F file=@testdata/grid_assets.csv http://localhost:8080/api/imports
+```
+
+Optional: to auto-seed on startup instead, set `SEED_FILE` (see
+[Backend only](#backend-only-no-full-stack) and the env table); it runs only when
+the table is empty, so restarts stay idempotent. Override host ports if
+`8080`/`5432` are taken:
 
 ```bash
 BACKEND_PORT=8081 DB_PORT=5433 docker compose up --build
@@ -153,7 +163,7 @@ The parent folder's `Makefile` wraps these: `make backend-test`, `make itest`.
 ├── internal/
 │   ├── domain/            # types, enums, permitted-hierarchy rules
 │   ├── importer/          # CSV parse + validation pipeline (+ unit tests)
-│   ├── store/             # pgx repository, recursive-CTE traversal (+ tests)
+│   ├── store/             # GORM store, recursive-CTE traversal (+ tests)
 │   └── api/               # HTTP handlers, routing, middleware (+ tests)
 ├── migrations/            # embedded SQL migrations
 └── testdata/              # sample CSV used by the golden test & seed

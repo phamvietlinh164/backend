@@ -96,7 +96,8 @@ parent), so cycles are found by walking each chain — `O(n)`.
 The service runs as a small, stateless container (the only state is PostgreSQL).
 
 - **Docker Compose (local / demo).** It runs as one of two services (db + this
-  API). It migrates on startup and optionally seeds from a CSV. The frontend is
+  API). It migrates on startup; the database starts empty and is populated via the
+  upload endpoint (an optional `SEED_FILE` auto-seeds from a CSV when empty). The frontend is
   run separately with `npm run dev`, and Vite's dev server proxies `/api` to this
   API on `localhost:8080`.
 - **Production.** The same image runs behind an ALB or API Gateway with a managed

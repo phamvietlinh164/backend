@@ -28,13 +28,17 @@ func newTestServer(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	if err := store.Migrate(ctx, st.Pool()); err != nil {
+	sqlDB, err := st.SQLDB()
+	if err != nil {
+		t.Fatalf("sql db: %v", err)
+	}
+	if err := store.Migrate(ctx, sqlDB); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if _, err := st.Pool().Exec(ctx, "TRUNCATE assets"); err != nil {
+	if _, err := sqlDB.ExecContext(ctx, "TRUNCATE assets"); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
-	t.Cleanup(st.Close)
+	t.Cleanup(func() { _ = st.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return NewServer(st, logger).Handler()
 }

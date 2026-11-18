@@ -58,7 +58,7 @@ func (s *Server) Handler() http.Handler {
 // --- handlers ---
 
 func (s *Server) handleHealth(c *gin.Context) {
-	if err := s.store.Pool().Ping(c.Request.Context()); err != nil {
+	if err := s.store.Ping(c.Request.Context()); err != nil {
 		writeError(c, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
