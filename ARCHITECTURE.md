@@ -4,26 +4,38 @@ Design and trade-offs for the Go API. The React frontend lives in a **separate
 repository** (`../frontend`) and has its own architecture note; this document
 covers the server, validation, persistence and data model only.
 
-## Overview
+## Architecture
+
+When deployed, the system is a simple three-tier chain: an **nginx** web server
+acts as the gateway in front of the backend, the **Go API** runs as a stateless
+service on **AWS ECS**, and all state lives in **PostgreSQL** behind it.
 
 ```
-cmd/server ─▶ api ─▶ store ─▶ PostgreSQL
-                └──▶ importer ─▶ domain ◀── store, api
+                  ┌──────────────┐        ┌─────────────────────┐        ┌───────────────┐
+  Client ────────▶│    nginx     │───────▶│   Backend (Go API)  │───────▶│  PostgreSQL   │
+  (browser)       │   gateway    │  /api  │   AWS ECS (Fargate) │  SQL   │   (managed)   │
+                  │ reverse proxy│        │  stateless task(s)  │        │   (RDS)       │
+                  └──────────────┘        └─────────────────────┘        └───────────────┘
 ```
 
-The Go service is a thin HTTP layer over two cohesive packages — `importer`
-(pure validation) and `store` (persistence) — sharing a dependency-free `domain`
-package that encodes the business rules. The browser never talks to the service
-directly: it calls the relative `/api` base, which Vite's dev proxy (local) or
-CloudFront (S3 deploy) routes to this service — see the frontend's architecture
-note.
+- **nginx (gateway).** The single public entry point. It terminates TLS, serves
+  the static frontend assets, and reverse-proxies `/api/*` to the backend — so the
+  browser only ever calls the relative `/api` base and there is no CORS.
+- **Backend — Go API on AWS ECS.** Runs as a small, **stateless** container task
+  (ECS/Fargate), so it scales horizontally behind the gateway and any task can
+  serve any request. It migrates the schema on startup (goose) and is a thin HTTP
+  layer (gin) over two cohesive packages — `importer` (pure validation) and
+  `store` (persistence) — sharing a dependency-free `domain` package that encodes
+  the business rules. The `importer` has **no database or HTTP dependency**, which
+  is what keeps the validation rules fast and exhaustive to unit-test.
+- **PostgreSQL.** The only stateful component (managed, e.g. RDS). It holds the
+  substation→equipment hierarchy and enforces integrity at the DB boundary (enum
+  types, `CHECK` constraints, a deferrable self-referencing FK).
 
 Separation of concerns is deliberate but not over-abstracted: there are no
-repository interfaces or service layers beyond what the code actually needs. The
-`importer` has **no database or HTTP dependency**, which is what makes the
-validation rules fast and exhaustive to unit-test.
+repository interfaces or service layers beyond what the code actually needs.
 
-## Key decisions & trade-offs
+## Trade-off
 
 ### Import strategy: partial import with cascade rejection
 
@@ -90,24 +102,3 @@ parent), so cycles are found by walking each chain — `O(n)`.
 - `pg_trgm` GIN indexes on `asset_id` and `asset_name` so case-insensitive
   partial (`ILIKE '%q%'`) search stays index-friendly. Exact matches are ranked
   first. A full-text engine is explicitly out of scope.
-
-## Deployment
-
-The service runs as a small, stateless container (the only state is PostgreSQL).
-
-- **Docker Compose (local / demo).** It runs as one of two services (db + this
-  API). It migrates on startup; the database starts empty and is populated via the
-  upload endpoint (an optional `SEED_FILE` auto-seeds from a CSV when empty). The frontend is
-  run separately with `npm run dev`, and Vite's dev server proxies `/api` to this
-  API on `localhost:8080`.
-- **Production.** The same image runs behind an ALB or API Gateway with a managed
-  Postgres. When the frontend is hosted statically on S3 + CloudFront, a
-  CloudFront `/api/*` behavior targets this backend origin, so the browser keeps
-  calling the relative `/api` base with no CORS — see
-  [`../frontend/ARCHITECTURE.md`](../frontend/ARCHITECTURE.md#deployment-topology).
-
-## What I'd do next
-
-See [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md). The highest-value backend
-steps are streaming/batched ingestion with `COPY` for very large files and
-server-side pagination of children for wide substations.
