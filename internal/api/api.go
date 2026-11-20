@@ -236,9 +236,15 @@ func (s *Server) cors() gin.HandlerFunc {
 	}
 }
 
-// logging records one structured line per request via slog.
+// logging records one structured line per request via slog. The health
+// endpoint is skipped: container healthchecks poll it every few seconds and
+// would otherwise flood the logs with no operational value.
 func (s *Server) logging() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if c.Request.URL.Path == "/api/health" {
+			c.Next()
+			return
+		}
 		start := time.Now()
 		c.Next()
 		s.logger.Info("request",
