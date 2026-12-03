@@ -32,8 +32,8 @@ go vet ./... && gofmt -l .
 TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5433/postgres?sslmode=disable" go test ./...
 ```
 
-The db + this API run from the parent folder via `docker compose up --build`; the
-frontend is run separately with `npm run dev` (see `../frontend`).
+The db + this API run from the root of this repo via `docker compose up --build`;
+the frontend is run separately with `npm run dev` (see the `frontend` repo).
 
 ## Constraints / house rules
 

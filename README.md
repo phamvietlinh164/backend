@@ -18,14 +18,13 @@ substation → equipment hierarchy for search and traversal.
 
 ### db + backend (Docker — recommended)
 
-The repository's parent folder has a `docker-compose.yml` that runs the database
-and this API (the frontend is run separately with `npm run dev`):
+This repo ships a `docker-compose.yml` that runs the database and this API (the
+frontend is run separately with `npm run dev`). From the root of this repo:
 
 ```bash
-cd ..
-docker compose up --build        # db + backend; API on http://localhost:8080/api
-# in another terminal, for the UI:
-cd frontend && npm run dev        # SPA on http://localhost:5173
+docker compose up --build         # db + backend; API on http://localhost:8080/api
+# in another terminal, for the UI (in the separate frontend repo):
+npm run dev                       # SPA on http://localhost:5173
 ```
 
 On first start the backend applies its migrations and comes up with an **empty
@@ -141,7 +140,7 @@ docker run --rm -d --name pg-test -e POSTGRES_PASSWORD=postgres -p 5433:5432 pos
 TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5433/postgres?sslmode=disable" go test ./...
 ```
 
-The parent folder's `Makefile` wraps these: `make backend-test`, `make itest`.
+This repo's `Makefile` wraps these: `make backend-test`, `make itest`.
 
 ---
 

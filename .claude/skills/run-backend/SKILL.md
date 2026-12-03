@@ -31,7 +31,7 @@ Smoke test: `curl http://localhost:8080/api/health` → `{"status":"ok","asset_c
 
 ## db + backend (with the frontend run separately)
 
-From the **parent** folder (which holds `docker-compose.yml`):
+From the **root of this repo** (which holds `docker-compose.yml`):
 
 ```bash
 docker compose up --build        # db + backend, api on :8080
@@ -39,8 +39,8 @@ docker compose up --build        # db + backend, api on :8080
 BACKEND_PORT=8081 DB_PORT=5433 docker compose up --build
 ```
 
-The frontend is not containerised — run it from `../frontend` with `npm run dev`
-(Vite proxies `/api` to the backend on :8080).
+The frontend is not containerised — run it from the separate `frontend` repo with
+`npm run dev` (Vite proxies `/api` to the backend on :8080).
 
 ## Build
 

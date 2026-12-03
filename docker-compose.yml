@@ -1,0 +1,51 @@
+# Local backend stack: PostgreSQL + Go API. Run from the root of THIS repo.
+# The frontend is NOT containerised — run it from the separate frontend repo with
+# `npm run dev` (Vite proxies /api to this backend).
+#
+#   docker compose up --build        # db + backend (api on :8080)
+#   # then, in the frontend repo:    npm run dev   # SPA on http://localhost:5173
+#
+# The backend migrates on startup; the database starts EMPTY. Load the data by
+# uploading grid_assets.csv through the UI (or POST /api/imports). Auto-seeding on
+# startup is optional and off by default — uncomment SEED_FILE below to enable it.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: gridassets
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d gridassets"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build: .
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/gridassets?sslmode=disable
+      PORT: "8080"
+      # Optional: auto-seed from the CSV baked into the image, only when the table
+      # is empty. OFF by default so a fresh stack starts empty and data is loaded
+      # via the Upload UI / POST /api/imports. Uncomment to enable.
+      # SEED_FILE: /app/seed/grid_assets.csv
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/api/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  db-data:
