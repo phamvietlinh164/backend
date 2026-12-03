@@ -39,12 +39,19 @@ curl -F file=@testdata/grid_assets.csv http://localhost:8080/api/imports
 
 Optional: to auto-seed on startup instead, set `SEED_FILE` (see
 [Backend only](#backend-only-no-full-stack) and the env table); it runs only when
-the table is empty, so restarts stay idempotent. Override host ports if
-`8080`/`5432` are taken:
+the table is empty, so restarts stay idempotent.
 
-```bash
-BACKEND_PORT=8081 DB_PORT=5433 docker compose up --build
-```
+> **Port already in use?** If you see a `port is already allocated` / `address
+> already in use` error, the host's `8080` (API) or `5432` (db) is taken. Remap
+> them with `BACKEND_PORT` / `DB_PORT`:
+>
+> ```bash
+> BACKEND_PORT=8081 DB_PORT=5433 docker compose up --build
+> ```
+>
+> If you change `BACKEND_PORT`, start the frontend with a matching proxy target —
+> `VITE_API_TARGET=http://localhost:8081 npm run dev` (see the frontend repo's
+> README), otherwise its `/api` calls won't reach the API.
 
 ### Backend only (no full stack)
 
